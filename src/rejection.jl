@@ -263,6 +263,40 @@ function pixel_stack!(A!::AbstractVector, r::MADClipping)
     return PixelStats(m, s, length(A!), lo, hi)
 end
 
+"""
+    ImageStacking.huberize!(A!::AbstractVector, m, sigma, s_low, s_high; sorted::Bool = false)
+        -> Tuple{Int,Int}
+
+Censors data based on a given median value and standard deviation.
+All values below `m - s_low * sigma` are replaced with `m - s_low * sigma`, and all values above
+`m + s_high * sigma` are replaced with `m + s_high * sigma`.
+
+The value returned is a `Tuple{Int,Int}` with the first element being the number of values below the
+censorship threshold, and the second element being the number above.
+The input array is _not_ returned.
+This is done so that the caller can determine whether any values were modified.
+"""
+function huberize!(A!::AbstractVector, m, sigma, s_low, s_high; sorted::Bool = false)
+    l = length(A!)
+    sorted || sort!(A!)
+    w_lo = m - sigma * s_low
+    w_hi = m + sigma * s_high
+    num_huberized = (0, 0)
+    for i in 0:(l >>> 1)
+        is_lo = A![begin+i] < w_lo
+        is_hi = A![end-i] > w_hi
+        (!is_lo && !is_hi) && break
+        is_lo && (A![begin+i] = w_lo)
+        is_hi && (A![end-i] = w_hi)
+        @info "num_huberized = $num_huberized"
+        @info "(is_lo, is_hi) = ($is_lo, $is_hi)"
+        num_huberized = num_huberized .+ (is_lo, is_hi)
+    end
+    return num_huberized
+end
+
+#=  TODO: create an actual winsorization function or bring one in from another library
+    though there may not be a need for this...
 function winsorize!(A!::AbstractVector, m, sigma, s_low, s_high; sorted::Bool = false)
     l = length(A!)
     sorted || sort!(A!)
@@ -277,9 +311,10 @@ function winsorize!(A!::AbstractVector, m, sigma, s_low, s_high; sorted::Bool = 
     end
     return num_winsorized
 end
+=#
 
 """
-    ImageStacking.winsorize_for_sigma_clip!(
+    ImageStacking.huberize_for_sigma_clip!(
         A!::AbstractVector;
         tol = 0.0005,
         s_low = 1.5,
@@ -287,12 +322,12 @@ end
         sorted = false
     )
 
-Performs iterative Winsorization of the input data with respect to its median and standard
-deviation, sorting and modifying it in-place.
+Performs iterative Huberization (censorship of data above and below the median plus or minus 
+multiples of the standard deviation) for the input vector.
 
 If `sorted` is true, the function will not modify the input array.
 """
-function winsorize_for_sigma_clip!(
+function huberize_for_sigma_clip!(
     A!::AbstractVector;
     tol = 0.0005,
     s_low = 3//2,
@@ -302,14 +337,14 @@ function winsorize_for_sigma_clip!(
     # if supplied by an external function, this should be faster
     std_factor = 2 - (erf(s_low / sqrt(2)) + erf(s_high / sqrt(2))) / 2
 )
-    l = length(A!)
+    #=l = length(A!)=#
     sorted || sort!(A!)
     m = mediansorted(A!)
     s = std(A!)
     s0 = zero(s)
     while ((abs(s - s0) / s0) > tol) #=&& (num_rejections > 0) && (l - (lo + hi) > 3)=#
-        num_winsorized = winsorize!(A!, m, s, s_low, s_high, sorted=true)
-        num_winsorized > 0 || break
+        num_huberized = huberize!(A!, m, s, s_low, s_high, sorted=true)
+        all(iszero, num_huberized) && break
         m = mediansorted(A!)
         s0 = s
         s = std(A!) * oftype(s, std_factor)
@@ -335,7 +370,7 @@ function pixel_stack!(A!::AbstractVector, r::WinsorizedSigmaClipping)
     while length(inds) > 3
         data = @inbounds view(A!, inds)
         # Track the number of winsorized and sigma clipped samples
-        (m, σ) = winsorize_for_sigma_clip!(data, sorted=true, std_factor = std_factor)
+        (m, σ) = huberize_for_sigma_clip!(data, sorted=true, std_factor = std_factor)
         (sl, sh) = sigma_clip!(data, reject_low(r), reject_high(r), m, σ, sorted=true)
         # Winsorized samples aren't considered rejected
         lo += sl
