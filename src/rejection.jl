@@ -267,7 +267,7 @@ function winsorize!(A!::AbstractVector, m, sigma, s_low, s_high; sorted::Bool = 
     l = length(A!)
     sorted || sort!(A!)
     w_lo = m - sigma * s_low
-    w_hi = m - sigma * s_high
+    w_hi = m + sigma * s_high
     num_winsorized = 0
     for i in 0:(l >>> 1)
         is_lo = A![begin+i] < w_lo
